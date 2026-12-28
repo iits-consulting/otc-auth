@@ -1,6 +1,7 @@
 package cmd
 
 import (
+	"errors"
 	"fmt"
 
 	"github.com/spf13/cobra"
@@ -17,6 +18,7 @@ func initializeConfig(cmd *cobra.Command, flagToEnvMapping map[string]string) er
 	v := viper.New()
 	v.AutomaticEnv()
 
+	var invalid []error
 	cmd.Flags().VisitAll(
 		func(f *pflag.Flag) {
 			configName, ok := flagToEnvMapping[f.Name]
@@ -25,11 +27,13 @@ func initializeConfig(cmd *cobra.Command, flagToEnvMapping map[string]string) er
 			}
 			if !f.Changed && v.IsSet(configName) {
 				val := v.Get(configName)
-				_ = cmd.Flags().Set(f.Name, fmt.Sprintf("%v", val))
+				if err := cmd.Flags().Set(f.Name, fmt.Sprintf("%v", val)); err != nil {
+					invalid = append(invalid, fmt.Errorf("environment variable %s: %w", configName, err))
+				}
 			}
 		})
 
-	return nil
+	return errors.Join(invalid...)
 }
 
 func configureCmdFlagsAgainstEnvs(flagToEnvMapping map[string]string) func(*cobra.Command, []string) error {

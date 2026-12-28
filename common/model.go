@@ -2,6 +2,7 @@ package common
 
 import (
 	"encoding/xml"
+	"errors"
 )
 
 type LogLevel int
@@ -10,6 +11,12 @@ const (
 	InfoLogLevel  = 1
 	DebugLogLevel = 2
 )
+
+// ExitCodeLoginRequired is returned when only a person can log in, but --non-interactive forbids asking one.
+// 78 is EX_CONFIG in sysexits.h; callers can tell it apart from ordinary failures (2).
+const ExitCodeLoginRequired = 78
+
+var ErrLoginRequired = errors.New("fatal: a person has to log in, which --non-interactive forbids")
 
 type AuthType string
 
@@ -42,6 +49,9 @@ type AuthInfo struct {
 	IsServiceAccount bool
 	OidcScopes       []string
 	SkipTLS          bool
+	NonInteractive   bool
+	NoRefresh        bool
+	DeviceCode       bool
 }
 type SamlAssertionResponse struct {
 	Name   xml.Name
@@ -53,8 +63,9 @@ type SamlAssertionResponse struct {
 }
 
 type OidcCredentialsResponse struct {
-	BearerToken string
-	Claims      struct {
+	BearerToken  string
+	RefreshToken string
+	Claims       struct {
 		PreferredUsername string `json:"preferred_username"`
 	}
 }
