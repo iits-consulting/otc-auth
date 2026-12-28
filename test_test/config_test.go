@@ -1,6 +1,7 @@
 package test_test
 
 import (
+	"os"
 	"testing"
 
 	"otc-auth/common"
@@ -8,6 +9,18 @@ import (
 )
 
 const firstDomain = "firstDomain"
+
+// Keeps the tests away from the developer's real ~/.otc-auth-config.
+func TestMain(m *testing.M) {
+	dir, err := os.MkdirTemp("", "otc-auth-test")
+	if err != nil {
+		panic(err)
+	}
+	config.SetCustomConfigFilePath(dir)
+	code := m.Run()
+	_ = os.RemoveAll(dir)
+	os.Exit(code)
+}
 
 func TestLoadCloudConfig_init(t *testing.T) {
 	err := config.LoadCloudConfig(firstDomain)

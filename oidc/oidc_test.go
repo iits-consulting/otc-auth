@@ -12,6 +12,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"otc-auth/common"
 	"otc-auth/common/xheaders"
@@ -168,6 +169,54 @@ func Test_authenticateWithServiceProvider(t *testing.T) {
 	}
 }
 
+func Test_authenticateWithServiceProviderRetriesBadRequests(t *testing.T) {
+	exchangeRetryWait = time.Nanosecond
+	t.Cleanup(func() { exchangeRetryWait = time.Second })
+	authInfo := common.AuthInfo{IdpName: "myidp", AuthProtocol: "oidc", Region: "test-region"}
+	rejection := `{"error":{"code":400,"message":"Request parameter 'id token' is invalid.","title":"Bad Request"}}`
+	respond := func(status int) *http.Response {
+		header := http.Header{}
+		body := rejection
+		if status == http.StatusCreated {
+			header.Set(xheaders.XSubjectToken, "a-very-long-secret")
+			body = `{"token":{}}`
+		}
+		return &http.Response{
+			StatusCode: status, Status: fmt.Sprintf("%d %s", status, http.StatusText(status)),
+			Header: header, Body: io.NopCloser(strings.NewReader(body)),
+		}
+	}
+	tests := []struct {
+		name      string
+		statuses  []int
+		wantCalls int
+		wantErr   bool
+	}{
+		{"succeeds after one rejection", []int{400, 201}, 2, false},
+		{"fails after four rejections", []int{400, 400, 400, 400, 201}, 4, true},
+		{"does not retry other errors", []int{401, 201}, 1, true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			calls := 0
+			client := &mockHTTPClient{MakeRequestFunc: func(*http.Request) (*http.Response, error) {
+				calls++
+				return respond(tt.statuses[calls-1]), nil
+			}}
+
+			_, err := authenticateWithServiceProvider(context.Background(),
+				common.OidcCredentialsResponse{BearerToken: "any-token"}, authInfo, client)
+
+			if (err != nil) != tt.wantErr {
+				t.Errorf("error = %v, want error: %v", err, tt.wantErr)
+			}
+			if calls != tt.wantCalls {
+				t.Errorf("calls = %d, want %d", calls, tt.wantCalls)
+			}
+		})
+	}
+}
+
 func TestAuthenticateAndGetUnscopedToken(t *testing.T) {
 	ctx := context.Background()
 	mockOidcCreds := &common.OidcCredentialsResponse{BearerToken: "oidc-token"}
@@ -215,7 +264,7 @@ func TestAuthenticateAndGetUnscopedToken(t *testing.T) {
 	}{
 		{
 			name:     "Success path for user authentication",
-			authInfo: common.AuthInfo{IsServiceAccount: false},
+			authInfo: common.AuthInfo{IsServiceAccount: false, NoRefresh: true},
 			authService: &AuthService{
 				authUserFn: func(common.AuthInfo, context.Context) (*common.OidcCredentialsResponse, error) {
 					return mockOidcCreds, nil
@@ -249,7 +298,7 @@ func TestAuthenticateAndGetUnscopedToken(t *testing.T) {
 		},
 		{
 			name:     "Failure on user authentication step",
-			authInfo: common.AuthInfo{IsServiceAccount: false},
+			authInfo: common.AuthInfo{IsServiceAccount: false, NoRefresh: true},
 			authService: &AuthService{
 				authUserFn: func(common.AuthInfo, context.Context) (*common.OidcCredentialsResponse, error) {
 					return nil, errors.New("user login failed")
@@ -260,7 +309,7 @@ func TestAuthenticateAndGetUnscopedToken(t *testing.T) {
 		},
 		{
 			name:     "Failure on service provider token exchange step",
-			authInfo: common.AuthInfo{IsServiceAccount: false},
+			authInfo: common.AuthInfo{IsServiceAccount: false, NoRefresh: true},
 			authService: &AuthService{
 				authUserFn: func(common.AuthInfo, context.Context) (*common.OidcCredentialsResponse, error) {
 					return mockOidcCreds, nil

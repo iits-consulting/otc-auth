@@ -149,6 +149,66 @@ otc-auth login idp-oidc \
     --service-account
 ```
 
+#### Staying logged in without the browser
+
+After a login with OIDC, `otc-auth` keeps the refresh token your identity provider returned in the keychain
+of your operating system (macOS Keychain, Secret Service on Linux, Credential Manager on Windows), together
+with the identity provider, client and scopes it was issued for. It is never written to `.otc-auth-config`
+and never sent to another identity provider. The next `otc-auth login idp-oidc` uses it to log in silently
+and only asks you to log in when that fails, also when `--overwrite-token` is set. A login with another
+identity provider, another client or other scopes asks you to log in once more. An identity provider that
+is reached without HTTPS (other than on localhost) never gets a refresh token, and none is stored for it.
+
+How long this works depends on your identity provider: the refresh token usually lives as long as your
+single sign-on session. For a login that survives the session, add `offline_access` to `--oidc-scopes`
+(the client must allow it); with Keycloak's defaults it then stays valid as long as it is used at least
+once every 30 days.
+
+The cloud sometimes rejects a valid ID token with status 400 ("Request parameter 'id token' is invalid") and accepts
+the same one a moment later. `otc-auth` therefore repeats the token exchange up to 3 more times, waiting 1, 2 and 3
+seconds, before it fails.
+
+| Flag | Environment variable | Effect |
+|------|----------------------|--------|
+| `--non-interactive` | `OS_NON_INTERACTIVE` | Never ask a person to log in, also not with `--device-code`. Meant for scripts and unattended jobs, see the exit codes below. |
+| `--no-refresh` | `OS_NO_REFRESH` | Always ask a person to log in; neither use nor store a refresh token. Can't be combined with `--non-interactive`. |
+| `--device-code` | `OS_DEVICE_CODE` | Log in with a link and a code instead of a browser on this machine, see below. |
+
+Exit codes of `otc-auth login idp-oidc --non-interactive`:
+
+| Code | Meaning |
+|------|---------|
+| `0` | Logged in silently. |
+| `78` | A person has to log in: there is no stored refresh token, or the identity provider no longer accepts it. |
+| `2` | Anything else, for example the identity provider or the keychain can't be reached. A stored refresh token is kept. |
+| `1` | Wrong usage, for example an environment variable with a value that its flag doesn't accept. |
+
+`otc-auth login remove` revokes the stored refresh token of that domain at the identity provider that issued
+it and deletes it. If the client has a secret, pass `--client-secret`, otherwise the identity provider
+refuses the revocation and you get a warning. The secret is not read from `CLIENT_SECRET` here, so that one
+you exported for another login can't reach this one's identity provider. If the token can't be deleted, for
+example because the keychain is locked, the command says so and exits with code `2`. Without a usable
+keychain (for example in CI) nothing is stored, every login is interactive as before, and `login remove`
+prints a warning that it couldn't look for a token.
+
+#### Logging in without a browser on this machine
+
+With `--device-code`, `otc-auth` prints a link and a code instead of opening a browser. Open the link on any
+device, for example your phone, and log in there; `otc-auth` continues as soon as you are done. This is the
+OAuth 2.0 device authorization grant, which has to be enabled for the client at your identity provider
+(Keycloak: "OAuth 2.0 Device Authorization Grant" in the client's capability config). Only enable it where
+you need it, as it lets anyone who can talk a user into opening such a link log in as that user: never
+confirm a code that you did not request yourself. A separate client without `offline_access` keeps what
+such a login can do short-lived.
+
+#### Config file location
+
+`.otc-auth-config` lives in your home directory. Use `--config-dir` or `OS_CONFIG_DIR` to keep it somewhere
+else, for example one directory per customer when you work on several domains at the same time; the
+directory is created if it doesn't exist. The file is replaced in one step and guarded by a lock file next
+to it, so a parallel `otc-auth` run never reads a half-written file. Two runs that change the same file at
+the same moment can still overwrite each other's change.
+
 ### OIDC Scopes
 
 The OIDC scopes can be configured if required. To do so simply provide one of the following two when logging in
@@ -253,6 +313,10 @@ they are aligned with the Open Stack environment variables (starting with OS).
 | IDP_NAME              | `--idp-name`              |  `i`  | Identity Provider name (as configured on OTC) |
 | IDP_URL               | `--idp-url`               |  N/A  | Authorization endpoint on the IDP             |
 | SKIP_TLS_VERIFICATION | `--skip-tls-verification` |  N/A  | Skips TLS Verification                        |
+| OS_CONFIG_DIR         | `--config-dir`            |  N/A  | Directory that holds `.otc-auth-config`       |
+| OS_NON_INTERACTIVE    | `--non-interactive`       |  N/A  | Never ask a person to log in (OIDC)           |
+| OS_NO_REFRESH         | `--no-refresh`            |  N/A  | Neither use nor store a refresh token (OIDC)  |
+| OS_DEVICE_CODE        | `--device-code`           |  N/A  | Log in with a link and a code (OIDC)          |
 
 ## Auto-Completions
 

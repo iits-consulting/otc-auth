@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path"
+	"path/filepath"
 	"time"
 
 	"otc-auth/common"
@@ -37,7 +38,7 @@ func effectiveConfigPath() (string, error) {
 	return path.Join(configPath, configFileName), nil
 }
 
-func LoadCloudConfig(domainName string) error {
+func loadCloudConfig(domainName string) error {
 	otcConfig, err := getOtcConfig()
 	if err != nil {
 		return err
@@ -108,7 +109,7 @@ func IsAuthenticationValid() bool {
 	return false
 }
 
-func RemoveCloudConfig(domainName string) {
+func removeCloudConfigIfExists(domainName string) {
 	otcConfig, err := getOtcConfig()
 	if err != nil {
 		common.ThrowError(err)
@@ -126,7 +127,7 @@ func RemoveCloudConfig(domainName string) {
 	}
 }
 
-func UpdateClusters(clusters Clusters) {
+func updateClusters(clusters Clusters) {
 	otcConfig, err := getOtcConfig()
 	if err != nil {
 		common.ThrowError(err)
@@ -142,7 +143,7 @@ func UpdateClusters(clusters Clusters) {
 	}
 }
 
-func UpdateProjects(projects Projects) {
+func updateProjects(projects Projects) {
 	otcConfig, err := getOtcConfig()
 	if err != nil {
 		common.ThrowError(err)
@@ -158,7 +159,7 @@ func UpdateProjects(projects Projects) {
 	}
 }
 
-func UpdateCloudConfig(updatedCloud Cloud) {
+func updateCloudConfig(updatedCloud Cloud) {
 	otcConfig, err := getOtcConfig()
 	if err != nil {
 		common.ThrowError(err)
@@ -175,7 +176,7 @@ func UpdateCloudConfig(updatedCloud Cloud) {
 	}
 }
 
-func GetActiveCloudConfig() (*Cloud, error) {
+func getActiveCloudConfig() (*Cloud, error) {
 	otcConfig, err := getOtcConfig()
 	if err != nil {
 		return nil, err
@@ -280,18 +281,37 @@ func readFileContent() (*string, error) {
 	return &content, errClose
 }
 
+// WriteConfigFile replaces the config file atomically, so that a concurrent reader never sees a half-written file.
 func WriteConfigFile(content string, configPath string) error {
-	file, err := os.Create(configPath)
-	if err != nil {
-		return fmt.Errorf("fatal: error reading config file.\ntrace: %w", err)
+	if target, err := filepath.EvalSymlinks(configPath); err == nil {
+		configPath = target
 	}
+	if info, err := os.Stat(configPath); err == nil && !info.Mode().IsRegular() {
+		// A device such as /dev/stdout can't be replaced, only written to.
+		if err = os.WriteFile(configPath, []byte(content), 0o600); err != nil {
+			return fmt.Errorf("fatal: error writing to config file.\ntrace: %w", err)
+		}
+		return nil
+	}
+
+	file, err := os.CreateTemp(filepath.Dir(configPath), filepath.Base(configPath)+".tmp-*")
+	if err != nil {
+		return fmt.Errorf("fatal: error creating config file.\ntrace: %w", err)
+	}
+	defer os.Remove(file.Name())
 
 	_, err = file.WriteString(content)
 	if err != nil {
+		_ = file.Close()
 		return fmt.Errorf("fatal: error writing to config file.\ntrace: %w", err)
 	}
 
 	err = file.Close()
+	if err != nil {
+		return fmt.Errorf("fatal: error saving config file.\ntrace: %w", err)
+	}
+
+	err = os.Rename(file.Name(), configPath)
 	if err != nil {
 		return fmt.Errorf("fatal: error saving config file.\ntrace: %w", err)
 	}

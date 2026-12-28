@@ -255,13 +255,17 @@ func Test_flowController_Authenticate(t *testing.T) {
 }
 
 func Test_handleOIDCAuth(t *testing.T) {
-	const testIDToken = "a.very.valid.jwt"
+	const (
+		testIDToken      = "a.very.valid.jwt"
+		testRefreshToken = "a-refresh-token"
+	)
 
 	mockOauthServer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		err := json.NewEncoder(w).Encode(map[string]interface{}{
-			"access_token": "mock_access_token",
-			idTokenField:   testIDToken,
+			"access_token":  "mock_access_token",
+			idTokenField:    testIDToken,
+			"refresh_token": testRefreshToken,
 		})
 		if err != nil {
 			t.Fatalf("couldn't encode token: %v", err)
@@ -354,7 +358,7 @@ func Test_handleOIDCAuth(t *testing.T) {
 			handleOIDCAuth(recorder, request, channel, flow)
 
 			assertHTTPResponse(t, recorder, tt.wantStatusCode, tt.wantBodyContains)
-			assertChannelResponse(t, channel, tt.wantBearerToken)
+			assertChannelResponse(t, channel, tt.wantBearerToken, testRefreshToken)
 		})
 	}
 }
@@ -369,7 +373,9 @@ func assertHTTPResponse(t *testing.T, rec *httptest.ResponseRecorder, wantCode i
 	}
 }
 
-func assertChannelResponse(t *testing.T, ch chan common.OidcCredentialsResponse, wantToken string) {
+func assertChannelResponse(t *testing.T, ch chan common.OidcCredentialsResponse,
+	wantToken, wantRefreshToken string,
+) {
 	t.Helper()
 
 	if wantToken == "" {
@@ -386,6 +392,9 @@ func assertChannelResponse(t *testing.T, ch chan common.OidcCredentialsResponse,
 	case creds := <-ch:
 		if creds.BearerToken != wantToken {
 			t.Errorf("wrong bearer token: got %q want %q", creds.BearerToken, wantToken)
+		}
+		if creds.RefreshToken != wantRefreshToken {
+			t.Errorf("wrong refresh token: got %q want %q", creds.RefreshToken, wantRefreshToken)
 		}
 	case <-time.After(100 * time.Millisecond):
 		t.Error("expected a value to be sent on the channel, but received none")

@@ -209,6 +209,7 @@ func handleOIDCAuth(w http.ResponseWriter, r *http.Request, channel chan common.
 
 	if idToken != "" {
 		creds.BearerToken = fmt.Sprintf("Bearer %s", idToken)
+		creds.RefreshToken = oauth2Token.RefreshToken
 		channel <- creds
 	}
 }

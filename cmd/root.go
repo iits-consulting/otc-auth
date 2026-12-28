@@ -34,6 +34,7 @@ import (
 	"otc-auth/config"
 	"otc-auth/iam"
 	"otc-auth/login"
+	"otc-auth/oidc"
 	"otc-auth/openstack"
 
 	"github.com/golang/glog"
@@ -45,7 +46,9 @@ import (
 
 const (
 	loginTimeout = 5 * time.Minute
-	cmdUseList   = "list"
+	// The identity provider decides how long a device code lives, this is only an upper bound.
+	deviceLoginTimeout = 30 * time.Minute
+	cmdUseList         = "list"
 )
 
 var RootCmd = &cobra.Command{
@@ -130,7 +133,15 @@ var loginIdpOidcCmd = &cobra.Command{
 	Example: loginIdpOidcCmdExample,
 	PreRunE: configureCmdFlagsAgainstEnvs(loginIdpOidcFlagToEnv),
 	Run: func(cmd *cobra.Command, args []string) {
-		loginCtx, cancel := context.WithTimeout(cmd.Context(), loginTimeout)
+		if nonInteractive && noRefresh {
+			common.ThrowError(errors.New("fatal: --" + nonInteractiveFlag + " never asks a person to log in and --" +
+				noRefreshFlag + " always does.\n\nPlease use only one of them"))
+		}
+		timeout := loginTimeout
+		if deviceCode {
+			timeout = deviceLoginTimeout
+		}
+		loginCtx, cancel := context.WithTimeout(cmd.Context(), timeout)
 		defer cancel()
 
 		authInfo := common.AuthInfo{
@@ -146,8 +157,16 @@ var loginIdpOidcCmd = &cobra.Command{
 			OidcScopes:       oidcScopes,
 			IsServiceAccount: isServiceAccount,
 			SkipTLS:          skipTLS,
+			NonInteractive:   nonInteractive,
+			NoRefresh:        noRefresh,
+			DeviceCode:       deviceCode,
 		}
 		err := login.AuthenticateAndGetUnscopedToken(loginCtx, authInfo)
+		if errors.Is(err, common.ErrLoginRequired) {
+			glog.Error(err)
+			glog.Flush()
+			os.Exit(common.ExitCodeLoginRequired)
+		}
 		if err != nil {
 			common.ThrowError(err)
 		}
@@ -160,7 +179,15 @@ var loginRemoveCmd = &cobra.Command{
 	Example: loginRemoveCmdExample,
 	PreRunE: configureCmdFlagsAgainstEnvs(loginRemoveFlagToEnv),
 	Run: func(cmd *cobra.Command, args []string) {
+		err := oidc.ForgetRefreshToken(cmd.Context(), domainName, clientSecret)
+		tokenKept := errors.Is(err, oidc.ErrRefreshTokenKept)
+		if err != nil && !tokenKept {
+			fmt.Fprintf(os.Stderr, "warning: %v\n", err)
+		}
 		config.RemoveCloudConfig(domainName)
+		if tokenKept {
+			common.ThrowError(err)
+		}
 	},
 }
 
@@ -410,6 +437,18 @@ func Execute() {
 func setupRootCmd() {
 	RootCmd.AddCommand(loginCmd)
 	RootCmd.PersistentFlags().BoolVarP(&skipTLS, skipTLSFlag, skipTLSShortFlag, false, skipTLSUsage)
+	RootCmd.PersistentFlags().StringVar(&configDir, configDirFlag, "", configDirUsage)
+	cobra.OnInitialize(func() {
+		if configDir == "" {
+			configDir = os.Getenv(configDirEnv)
+		}
+		if strings.HasPrefix(configDir, "~") {
+			configDir = strings.Replace(configDir, "~", homedir.HomeDir(), 1)
+		}
+		if configDir != "" {
+			config.SetCustomConfigFilePath(configDir)
+		}
+	})
 
 	loginCmd.AddCommand(loginIamCmd)
 	loginIamCmd.Flags().StringVarP(&username, usernameFlag, usernameShortFlag, "", usernameUsage)
@@ -453,9 +492,14 @@ func setupRootCmd() {
 		[]string{"openid"}, oidcScopesUsage)
 	loginIdpOidcCmd.Flags().BoolVarP(&isServiceAccount, isServiceAccountFlag, isServiceAccountShortFlag, false,
 		isServiceAccountUsage)
+	loginIdpOidcCmd.Flags().BoolVar(&deviceCode, deviceCodeFlag, false, deviceCodeUsage)
+	loginIdpOidcCmd.Flags().BoolVar(&nonInteractive, nonInteractiveFlag, false, nonInteractiveUsage)
+	loginIdpOidcCmd.Flags().BoolVar(&noRefresh, noRefreshFlag, false, noRefreshUsage)
 
 	loginCmd.AddCommand(loginRemoveCmd)
 	loginRemoveCmd.Flags().StringVarP(&domainName, domainNameFlag, domainNameShortFlag, "", domainNameUsage)
+	loginRemoveCmd.Flags().StringVarP(&clientSecret, clientSecretFlag, clientSecretShortFlag, "",
+		clientSecretRemoveUsage)
 
 	RootCmd.AddCommand(projectsCmd)
 	projectsCmd.AddCommand(projectsListCmd)
@@ -592,6 +636,10 @@ var (
 	oidcScopes                          []string
 	printAkSk                           bool
 	isServiceAccount                    bool
+	nonInteractive                      bool
+	noRefresh                           bool
+	deviceCode                          bool
+	configDir                           string
 
 	rootFlagToEnv = map[string]string{
 		skipTLSFlag: skipTLSEnv,
@@ -618,18 +666,22 @@ var (
 	}
 
 	loginIdpOidcFlagToEnv = map[string]string{
-		usernameFlag:     usernameEnv,
-		passwordFlag:     passwordEnv,
-		domainNameFlag:   domainNameEnv,
-		userIDFlag:       userIDEnv,
-		idpNameFlag:      idpNameEnv,
-		idpURLFlag:       idpURLEnv,
-		regionFlag:       regionEnv,
-		clientIDFlag:     clientIDEnv,
-		clientSecretFlag: clientSecretEnv,
-		oidcScopesFlag:   oidcScopesEnv,
+		usernameFlag:       usernameEnv,
+		passwordFlag:       passwordEnv,
+		domainNameFlag:     domainNameEnv,
+		userIDFlag:         userIDEnv,
+		idpNameFlag:        idpNameEnv,
+		idpURLFlag:         idpURLEnv,
+		regionFlag:         regionEnv,
+		clientIDFlag:       clientIDEnv,
+		clientSecretFlag:   clientSecretEnv,
+		oidcScopesFlag:     oidcScopesEnv,
+		deviceCodeFlag:     deviceCodeEnv,
+		nonInteractiveFlag: nonInteractiveEnv,
+		noRefreshFlag:      noRefreshEnv,
 	}
 
+	// No client secret here: one that is exported for another login must not reach this login's identity provider.
 	loginRemoveFlagToEnv = map[string]string{
 		domainNameFlag: domainNameEnv,
 		userIDFlag:     userIDEnv,
@@ -808,6 +860,18 @@ $ otc-auth access-token delete --token YourToken --os-domain-name YourDomain`
 	isServiceAccountFlag      = "service-account"
 	isServiceAccountShortFlag = ""
 	isServiceAccountUsage     = "Flag to be set when using a service account"
+	deviceCodeFlag            = "device-code"
+	deviceCodeEnv             = "OS_DEVICE_CODE"
+	deviceCodeUsage           = "Log in with a link and a code that you open on any device, instead of a browser on this machine. The client must be allowed to use the OAuth 2.0 device authorization grant. Either provide this argument or set the environment variable " + deviceCodeEnv
+	nonInteractiveFlag        = "non-interactive"
+	nonInteractiveEnv         = "OS_NON_INTERACTIVE"
+	nonInteractiveUsage       = "Never ask a person to log in, also not with --device-code. Exit with code 78 when only a person can log in. Either provide this argument or set the environment variable " + nonInteractiveEnv
+	noRefreshFlag             = "no-refresh"
+	noRefreshEnv              = "OS_NO_REFRESH"
+	noRefreshUsage            = "Always ask a person to log in and neither use nor store a refresh token. Either provide this argument or set the environment variable " + noRefreshEnv
+	configDirFlag             = "config-dir"
+	configDirEnv              = "OS_CONFIG_DIR"
+	configDirUsage            = "Directory that holds the .otc-auth-config file (default is your home directory). Either provide this argument or set the environment variable " + configDirEnv
 	oidcScopesUsage           = "Flag to set the scopes which are expected from the OIDC request. Either provide this argument or set the environment variable " + oidcScopesEnv
 
 	clientIDEnv                                  = "CLIENT_ID"
@@ -818,6 +882,7 @@ $ otc-auth access-token delete --token YourToken --os-domain-name YourDomain`
 	clientSecretFlag                             = "client-secret"
 	clientSecretShortFlag                        = "s"
 	clientSecretUsage                            = "Secret ID as set on the IdP. Either provide this argument or set the environment variable " + clientSecretEnv
+	clientSecretRemoveUsage                      = "Secret of the client the login was made with. Needed to revoke the stored refresh token if that client has a secret. Not read from the environment"
 	regionUsage                                  = "OTC region code. Either provide this argument or set the environment variable " + regionEnv
 	projectNameFlag                              = "os-project-name"
 	projectNameShortFlag                         = "p"
